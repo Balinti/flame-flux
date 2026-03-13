@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Flame Flux: Heatline Flip — Lava Survival Arcade Game</title>
+  <meta name="description" content="Flip between ceiling and floor rails, dodge lava and drips, collect Cool Orbs, and survive the rising heat. Free browser arcade game — no install needed!" />
+  <meta name="theme-color" content="#0d0a0e" />
+  <!-- Open Graph -->
+  <meta property="og:title" content="Flame Flux: Heatline Flip" />
+  <meta property="og:description" content="Snap between rails, dodge lava and slag drips, survive the heat. Play free in your browser!" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://balinti.github.io/flame-flux/" />
+  <meta property="og:image" content="https://balinti.github.io/flame-flux/og.png" />
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Flame Flux: Heatline Flip" />
+  <meta name="twitter:description" content="Flip between rails to survive rising lava. Free browser arcade!" />
+  <meta name="twitter:image" content="https://balinti.github.io/flame-flux/og.png" />
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100%;
+      background: #0d0a0e;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #e8ddd0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    body { padding-bottom: 32px; }
+    #game-wrap {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #canvas-container {
+      width: 100%;
+      max-width: 420px;
+      position: relative;
+      /* 420:750 aspect ratio */
+      aspect-ratio: 420 / 750;
+      max-height: min(750px, 100svh);
+      overflow: hidden;
+      border-radius: 0 0 16px 16px;
+      box-shadow: 0 0 60px #ff4400aa, 0 0 120px #ff220033;
+    }
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      touch-action: manipulation;
+      cursor: pointer;
+      display: block;
+    }
+    #info {
+      max-width: 420px;
+      width: 100%;
+      padding: 24px 18px 0;
+    }
+    #info h2 {
+      font-size: 1.15rem;
+      color: #ffaa44;
+      margin-bottom: 8px;
+      letter-spacing: .04em;
+    }
+    #info p, #info li {
+      font-size: 0.88rem;
+      line-height: 1.65;
+      color: #bfb0a0;
+    }
+    #info ul { padding-left: 18px; margin-bottom: 16px; }
+    #info section { margin-bottom: 20px; }
+    #info a { color: #ff8844; }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <div id="canvas-container">
+    <canvas id="c"></canvas>
+  </div>
+  <div id="info" aria-label="Game information">
+    <section>
+      <h2>How to Play</h2>
+      <ul>
+        <li><strong>Tap / Click / Space / Enter</strong> — Flip between floor and ceiling rails</li>
+        <li>Avoid rising lava from below and ceiling slag drips</li>
+        <li>Watch for Heat Gates — they block one lane, forcing smart flips</li>
+        <li>Collect <strong>Cool Orbs</strong> to recharge Flux Fuel and boost your multiplier</li>
+        <li>You get 3 Flux Fuel — each flip costs 1. Running out? You're stuck!</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Tips &amp; Tricks</h2>
+      <ul>
+        <li>Grazing hazards (near-misses) rewards +15 bonus points and a slow-motion effect</li>
+        <li>Build an orb streak: every 5 orbs raises your multiplier (up to ×6)</li>
+        <li>Missing an orb resets the streak — stay in the lane with orbs!</li>
+        <li>Gates start appearing after 30 seconds — plan your fuel usage early</li>
+        <li>The game gets faster and hotter over time — heat stages change the atmosphere</li>
+      </ul>
+    </section>
+    <section>
+      <h2>About Flame Flux</h2>
+      <p>Flame Flux: Heatline Flip is a free browser-based hyper-casual arcade game built with pure HTML5 Canvas. No install, no ads interrupting gameplay — just reflex-based survival against rising lava. Challenge your friends to beat your score!</p>
+    </section>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ─── Constants ───────────────────────────────────────────────────────────────
+const BEST_KEY = 'flameflux_best';
+const W_BASE = 420, H_BASE = 750;
+const Y_CEIL = 84, Y_FLOOR_OFF = 84; // from bottom
+const PLAYER_X = 92, PLAYER_R = 12;
+const FUEL_MAX = 3;
+const FLIP_DUR = 0.12;
+const GRAZE_EXTRA = 6;
+const GRAZE_BONUS = 15;
+const ORB_BONUS_BASE = 60;
+const STREAK_STEP = 5;
+const MULT_MAX = 6;
+const SCORE_DIST_FACTOR = 0.10;
+const DRIP_R = 8, ORB_R = 11;
+const GATE_W = 18, GATE_H_FRAC = 0.42;
+
+// Heat palette stages [time, hue, sat%, name]
+const HEAT_STAGES = [
+  [0,   195, 70, 'cool'],
+  [15,  30,  85, 'warm'],
+  [35,  18,  90, 'hot'],
+  [60,  0,   95, 'inferno'],
+];
+
+// ─── Reduce-motion media query ───────────────────────────────────────────────
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ─── Canvas + DPI ────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let DPR = 1, CW = W_BASE, CH = H_BASE;
+
+function resizeCanvas() {
+  const container = canvas.parentElement;
+  const rect = container.getBoundingClientRect();
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  CW = rect.width;
+  CH = rect.height;
+  canvas.width = Math.round(CW * DPR);
+  canvas.height = Math.round(CH * DPR);
+  canvas.style.width = CW + 'px';
+  canvas.style.height = CH + 'px';
+}
+
+// ─── State ───────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0, best = +localStorage.getItem(BEST_KEY) || 0;
+let tSec = 0, scrollV = 210;
+let lavaRise = 18;
+let yFloor, yCeil;
+let player, fuel, streak, mult;
+let drips, orbs, gates, particles, embers;
+let shakeAmt = 0, shakeT = 0;
+let slowScale = 1, slowT = 0;
+let dripTimer = 0, orbTimer = 0, gateTimer = 0;
+let challengeScore = 0;
+let lastTimestamp = 0;
+
+// parse challenge score from URL
+try {
+  const params = new URLSearchParams(location.search);
+  if (params.has('challengeScore')) challengeScore = +params.get('challengeScore') || 0;
+} catch(e){}
+
+// ─── Player ──────────────────────────────────────────────────────────────────
+function makePlayer(atFloor) {
+  const h = CH;
+  const yF = h - Y_FLOOR_OFF;
+  const yC = Y_CEIL;
+  return {
+    onFloor: atFloor,
+    y: atFloor ? yF : yC,
+    targetY: atFloor ? yF : yC,
+    flipT: 0,
+    flipping: false,
+    fromY: atFloor ? yF : yC,
+    trail: [],
+  };
+}
+
+function getYFloor() { return CH - Y_FLOOR_OFF; }
+function getYCeil()  { return Y_CEIL; }
+
+// ─── Flip ────────────────────────────────────────────────────────────────────
+function tryFlip() {
+  if (state !== 'playing') return;
+  if (fuel <= 0) return; // no fuel — stuck
+  if (player.flipping) return; // already flipping
+  fuel--;
+  player.onFloor = !player.onFloor;
+  player.fromY = player.y;
+  player.targetY = player.onFloor ? getYFloor() : getYCeil();
+  player.flipping = true;
+  player.flipT = 0;
+}
+
+// cubic-out easing
+function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+
+// ─── Input ───────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') { startGame(); return; }
+  if (state === 'gameover') { startGame(); return; }
+  tryFlip();
+}
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); handleInput(); }
+});
+
+// ─── Particles ───────────────────────────────────────────────────────────────
+function spawnBurst(x, y, color, count) {
+  if (reducedMotion) count = Math.ceil(count * 0.3);
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 60 + Math.random() * 140;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 0.4 + Math.random() * 0.4,
+      maxLife: 0.4 + Math.random() * 0.4,
+      r: 2 + Math.random() * 3,
+      color,
+    });
+  }
+}
+
+function spawnEmbers(lavaY) {
+  if (reducedMotion) { if (Math.random() > 0.15) return; }
+  const count = Math.floor(2 + Math.random() * 3);
+  for (let i = 0; i < count; i++) {
+    embers.push({
+      x: Math.random() * CW,
+      y: lavaY - Math.random() * 10,
+      vx: (Math.random() - 0.5) * 40,
+      vy: -(30 + Math.random() * 80),
+      life: 0.5 + Math.random() * 0.8,
+      maxLife: 0.5 + Math.random() * 0.8,
+      r: 1 + Math.random() * 2,
+      hue: 20 + Math.random() * 30,
+    });
+  }
+}
+
+// ─── Heat Stage ──────────────────────────────────────────────────────────────
+function getHeatStage(t) {
+  let s = HEAT_STAGES[0];
+  for (const st of HEAT_STAGES) { if (t >= st[0]) s = st; }
+  return s;
+}
+
+// ─── Init Game ───────────────────────────────────────────────────────────────
+function startGame() {
+  state = 'playing';
+  score = 0;
+  tSec = 0;
+  scrollV = 210;
+  lavaRise = 18;
+  fuel = FUEL_MAX;
+  streak = 0;
+  mult = 1;
+  player = makePlayer(true);
+  drips = [];
+  orbs = [];
+  gates = [];
+  particles = [];
+  embers = [];
+  shakeAmt = 0; shakeT = 0;
+  slowScale = 1; slowT = 0;
+  dripTimer = 0;
+  orbTimer = 0;
+  gateTimer = 2.5; // initial delay before first gate
+}
+
+// ─── Spawn helpers ───────────────────────────────────────────────────────────
+function spawnDrip() {
+  drips.push({
+    x: PLAYER_X + 40 + Math.random() * (CW - PLAYER_X - 60),
+    y: getYCeil() - DRIP_R - 2,
+    vy: 80 + Math.random() * 60,
+    r: DRIP_R,
+    hit: false,
+  });
+}
+
+function spawnOrb() {
+  const onFloor = Math.random() > 0.5;
+  orbs.push({
+    x: CW + ORB_R + 10,
+    y: onFloor ? getYFloor() : getYCeil(),
+    r: ORB_R,
+    hit: false,
+    missed: false,
+    pulse: Math.random() * Math.PI * 2,
+  });
+}
+
+function spawnGate() {
+  // block one lane
+  const blockFloor = Math.random() > 0.5;
+  gates.push({
+    x: CW + GATE_W + 10,
+    blockFloor,
+    telegraph: 1.0, // countdown before it's deadly
+    hit: false,
+  });
+}
+
+// ─── Collision ───────────────────────────────────────────────────────────────
+function dist(ax, ay, bx, by) {
+  const dx = ax - bx, dy = ay - by;
+  return Math.sqrt(dx*dx + dy*dy);
+}
+
+function circleRect(cx, cy, cr, rx, ry, rw, rh) {
+  const nx = Math.max(rx, Math.min(cx, rx + rw));
+  const ny = Math.max(ry, Math.min(cy, ry + rh));
+  const dx = cx - nx, dy = cy - ny;
+  return dx*dx + dy*dy < cr*cr;
+}
+
+// ─── Update ──────────────────────────────────────────────────────────────────
+function update(rawDt) {
+  if (state !== 'playing') return;
+
+  // slow-mo
+  if (slowT > 0) { slowT -= rawDt; if (slowT < 0) { slowT = 0; slowScale = 1; } }
+  else slowScale = 1;
+  const dt = Math.min(rawDt, 0.05) * slowScale;
+
+  tSec += dt;
+  scrollV = Math.min(420, 210 + 3.2 * tSec);
+  lavaRise = Math.min(52, 18 + 0.55 * tSec);
+
+  // score from distance
+  score += scrollV * dt * SCORE_DIST_FACTOR;
+
+  // shake decay
+  if (shakeT > 0) { shakeT -= rawDt; if (shakeT < 0) shakeAmt = 0; }
+
+  // player flip animation
+  if (player.flipping) {
+    player.flipT += dt / FLIP_DUR;
+    if (player.flipT >= 1) {
+      player.flipT = 1;
+      player.flipping = false;
+    }
+    player.y = player.fromY + (player.targetY - player.fromY) * easeOut(player.flipT);
+  }
+
+  // player trail
+  player.trail.unshift({ x: PLAYER_X, y: player.y });
+  if (player.trail.length > 12) player.trail.pop();
+
+  // lava surface
+  const lavaY = CH - lavaRise;
+
+  // embers
+  spawnEmbers(lavaY);
+
+  // Timers
+  const dripInterval = Math.max(0.42, 1.25 - 0.0065 * tSec);
+  const orbInterval  = Math.max(0.55, 1.10 - 0.0040 * tSec);
+  const gateInterval = Math.max(1.9,  4.2  - 0.018 * Math.max(0, tSec - 30));
+
+  dripTimer += dt;
+  if (dripTimer >= dripInterval) { dripTimer = 0; spawnDrip(); }
+
+  orbTimer += dt;
+  if (orbTimer >= orbInterval) { orbTimer = 0; spawnOrb(); }
+
+  if (tSec > 30) {
+    gateTimer += dt;
+    if (gateTimer >= gateInterval) { gateTimer = 0; spawnGate(); }
+  }
+
+  // Update drips
+  for (let i = drips.length - 1; i >= 0; i--) {
+    const d = drips[i];
+    d.vy += 180 * dt;
+    d.y += d.vy * dt;
+    const dDist = dist(PLAYER_X, player.y, d.x, d.y);
+    if (dDist < PLAYER_R + d.r) {
+      // collision
+      spawnBurst(d.x, d.y, '#ff6622', 14);
+      triggerGameOver();
+      return;
+    } else if (dDist < PLAYER_R + d.r + GRAZE_EXTRA) {
+      // graze
+      if (!d.grazed) {
+        d.grazed = true;
+        score += GRAZE_BONUS;
+        triggerSlowmo(0.15, 0.45);
+        triggerShake(3);
+        spawnBurst(d.x, d.y, '#ffaa44', 7);
+      }
+    }
+    if (d.y > CH + 20) drips.splice(i, 1);
+  }
+
+  // Update orbs
+  for (let i = orbs.length - 1; i >= 0; i--) {
+    const o = orbs[i];
+    o.x -= scrollV * dt;
+    o.pulse += dt * 4;
+    const oDist = dist(PLAYER_X, player.y, o.x, o.y);
+    if (oDist < PLAYER_R + o.r) {
+      // pickup
+      streak++;
+      if (streak % STREAK_STEP === 0) mult = Math.min(mult + 1, MULT_MAX);
+      score += ORB_BONUS_BASE * mult;
+      fuel = Math.min(fuel + 1, FUEL_MAX);
+      triggerSlowmo(0.08, 0.35);
+      spawnBurst(o.x, o.y, '#44ffcc', 18);
+      orbs.splice(i, 1);
+      continue;
+    }
+    if (o.x < PLAYER_X - PLAYER_R - 20) {
+      // missed
+      streak = 0;
+      mult = 1;
+      orbs.splice(i, 1);
+      continue;
+    }
+    if (o.x < -20) { orbs.splice(i, 1); }
+  }
+
+  // Update gates
+  const gateH = CH * GATE_H_FRAC;
+  for (let i = gates.length - 1; i >= 0; i--) {
+    const g = gates[i];
+    g.x -= scrollV * dt;
+    if (g.telegraph > 0) { g.telegraph -= dt * 2; }
+    // gate position: if blockFloor, the gate fills from bottom to gateH; else from top to gateH
+    const gx = g.x - GATE_W / 2;
+    let gy, gh;
+    if (g.blockFloor) {
+      gy = CH - gateH;
+      gh = gateH;
+    } else {
+      gy = 0;
+      gh = gateH;
+    }
+    // only deadly after telegraph faded
+    if (g.telegraph <= 0) {
+      if (circleRect(PLAYER_X, player.y, PLAYER_R, gx, gy, GATE_W, gh)) {
+        spawnBurst(PLAYER_X, player.y, '#ff3300', 20);
+        triggerGameOver();
+        return;
+      }
+      // graze
+      if (circleRect(PLAYER_X, player.y, PLAYER_R + GRAZE_EXTRA, gx, gy, GATE_W, gh) &&
+          !circleRect(PLAYER_X, player.y, PLAYER_R, gx, gy, GATE_W, gh)) {
+        if (!g.grazed) {
+          g.grazed = true;
+          score += GRAZE_BONUS;
+          triggerSlowmo(0.15, 0.45);
+          triggerShake(3);
+        }
+      }
+    }
+    if (g.x < -GATE_W - 10) gates.splice(i, 1);
+  }
+
+  // Lava collision
+  if (player.y + PLAYER_R >= lavaY) {
+    triggerGameOver();
+    return;
+  }
+
+  // Ceiling collision (not just Y_CEIL but actual top boundary)
+  if (player.y - PLAYER_R <= 0) {
+    triggerGameOver();
+    return;
+  }
+
+  // Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 120 * dt;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update embers
+  for (let i = embers.length - 1; i >= 0; i--) {
+    const e = embers[i];
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.vy += 40 * dt;
+    e.life -= dt;
+    if (e.life <= 0) embers.splice(i, 1);
+  }
+}
+
+function triggerGameOver() {
+  state = 'gameover';
+  if (score > best) { best = Math.floor(score); localStorage.setItem(BEST_KEY, best); }
+  score = Math.floor(score);
+  triggerShake(reducedMotion ? 2 : 8);
+  triggerSlowmo(0, 1); // not really slow-mo on death, just reset
+  slowScale = 1; slowT = 0;
+}
+
+function triggerSlowmo(dur, scale) {
+  if (reducedMotion) return;
+  slowT = dur;
+  slowScale = scale;
+}
+
+function triggerShake(amt) {
+  if (reducedMotion) return;
+  shakeAmt = amt;
+  shakeT = 0.18;
+}
+
+// ─── Draw ─────────────────────────────────────────────────────────────────────
+function draw() {
+  ctx.save();
+  ctx.scale(DPR, DPR);
+
+  // shake transform
+  let sx = 0, sy = 0;
+  if (shakeT > 0 && shakeAmt > 0) {
+    sx = (Math.random() - 0.5) * shakeAmt * 2;
+    sy = (Math.random() - 0.5) * shakeAmt * 2;
+    ctx.translate(sx, sy);
+  }
+
+  const stage = getHeatStage(tSec);
+  const bg1 = `hsl(${stage[1]}, ${stage[2]}%, 4%)`;
+  const bg2 = `hsl(${stage[1]}, ${stage[2]}%, 8%)`;
+  const grad = ctx.createLinearGradient(0, 0, 0, CH);
+  grad.addColorStop(0, bg2);
+  grad.addColorStop(1, bg1);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, CW, CH);
+
+  if (state === 'start') {
+    drawStart();
+  } else if (state === 'playing') {
+    drawGame();
+  } else if (state === 'gameover') {
+    drawGame();
+    drawGameOver();
+  }
+
+  ctx.restore();
+}
+
+function drawGame() {
+  const lavaY = CH - lavaRise;
+  const stage = getHeatStage(tSec);
+
+  // Rail lines
+  ctx.save();
+  ctx.globalAlpha = 0.18;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([8, 8]);
+  ctx.beginPath(); ctx.moveTo(0, getYCeil()); ctx.lineTo(CW, getYCeil()); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, getYFloor()); ctx.lineTo(CW, getYFloor()); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Embers
+  for (const e of embers) {
+    const alpha = e.life / e.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.fillStyle = `hsl(${e.hue}, 100%, 65%)`;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Lava
+  drawLava(lavaY, stage);
+
+  // Gates
+  const gateH = CH * GATE_H_FRAC;
+  for (const g of gates) {
+    const tele = Math.max(0, g.telegraph);
+    const alpha = tele > 0 ? 0.35 + 0.15 * Math.sin(Date.now() * 0.008) : 1.0;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const gx = g.x - GATE_W / 2;
+    let gy, gh;
+    if (g.blockFloor) { gy = CH - gateH; gh = gateH; }
+    else { gy = 0; gh = gateH; }
+    const gGrad = ctx.createLinearGradient(gx, gy, gx, gy + gh);
+    if (tele > 0) {
+      gGrad.addColorStop(0, 'rgba(255,200,60,0.6)');
+      gGrad.addColorStop(1, 'rgba(255,100,20,0.6)');
+    } else {
+      gGrad.addColorStop(0, '#ff3300');
+      gGrad.addColorStop(1, '#ff6600');
+    }
+    ctx.fillStyle = gGrad;
+    ctx.fillRect(gx, gy, GATE_W, gh);
+    ctx.strokeStyle = tele > 0 ? '#ffcc44' : '#ffaa22';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(gx, gy, GATE_W, gh);
+    // telegraph stripe
+    if (tele > 0) {
+      ctx.globalAlpha = tele * 0.5;
+      ctx.fillStyle = '#ffffaa';
+      for (let sy = gy; sy < gy + gh; sy += 16) {
+        ctx.fillRect(gx, sy, GATE_W, 4);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Drips
+  for (const d of drips) {
+    ctx.save();
+    ctx.fillStyle = '#cc4400';
+    ctx.strokeStyle = '#ff8844';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // drip tail
+    ctx.globalAlpha = 0.4;
+    ctx.fillStyle = '#ff6622';
+    ctx.beginPath();
+    ctx.arc(d.x, d.y - d.r * 0.8, d.r * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Orbs
+  for (const o of orbs) {
+    const pulse = Math.sin(o.pulse) * 2;
+    ctx.save();
+    // glow
+    const orbGlow = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, o.r + 8 + pulse);
+    orbGlow.addColorStop(0, 'rgba(80,255,200,0.8)');
+    orbGlow.addColorStop(0.5, 'rgba(40,200,160,0.4)');
+    orbGlow.addColorStop(1, 'rgba(0,150,120,0)');
+    ctx.fillStyle = orbGlow;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r + 8 + pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#44ffcc';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r + pulse * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // inner highlight
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = '#aaffee';
+    ctx.beginPath();
+    ctx.arc(o.x - 3, o.y - 3, o.r * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Player trail
+  for (let i = player.trail.length - 1; i >= 0; i--) {
+    const t = player.trail[i];
+    const alpha = (1 - i / player.trail.length) * 0.25;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#00ccff';
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, PLAYER_R * (1 - i / player.trail.length) * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Player
+  ctx.save();
+  const pgGlow = ctx.createRadialGradient(PLAYER_X, player.y, 0, PLAYER_X, player.y, PLAYER_R + 10);
+  pgGlow.addColorStop(0, 'rgba(0,220,255,0.6)');
+  pgGlow.addColorStop(1, 'rgba(0,150,200,0)');
+  ctx.fillStyle = pgGlow;
+  ctx.beginPath();
+  ctx.arc(PLAYER_X, player.y, PLAYER_R + 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#00ddff';
+  ctx.strokeStyle = '#003344';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(PLAYER_X, player.y, PLAYER_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // pupil direction indicator
+  const dirY = player.onFloor ? -1 : 1;
+  ctx.fillStyle = '#003344';
+  ctx.beginPath();
+  ctx.arc(PLAYER_X + 3, player.y + dirY * 3, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Particles
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * alpha, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // HUD
+  drawHUD();
+}
+
+function drawLava(lavaY, stage) {
+  // Glow above lava
+  const glowH = 30 + lavaRise * 0.5;
+  const lGlow = ctx.createLinearGradient(0, lavaY - glowH, 0, lavaY);
+  lGlow.addColorStop(0, 'rgba(255,80,0,0)');
+  lGlow.addColorStop(1, `hsla(${stage[1]}, 100%, 45%, 0.25)`);
+  ctx.fillStyle = lGlow;
+  ctx.fillRect(0, lavaY - glowH, CW, glowH);
+
+  // Lava body
+  const lavaGrad = ctx.createLinearGradient(0, lavaY, 0, CH);
+  lavaGrad.addColorStop(0, `hsl(${stage[1]}, 100%, 55%)`);
+  lavaGrad.addColorStop(0.2, `hsl(${Math.max(0,stage[1]-10)}, 100%, 45%)`);
+  lavaGrad.addColorStop(1, `hsl(${Math.max(0,stage[1]-20)}, 90%, 30%)`);
+  ctx.fillStyle = lavaGrad;
+
+  // wavy surface
+  ctx.beginPath();
+  ctx.moveTo(0, lavaY);
+  const waves = 6;
+  const ww = CW / waves;
+  const wt = Date.now() * 0.002;
+  for (let i = 0; i <= waves; i++) {
+    const wx = i * ww;
+    const wy = lavaY + Math.sin(wt + i * 1.3) * 4;
+    i === 0 ? ctx.moveTo(wx, wy) : ctx.lineTo(wx, wy);
+  }
+  ctx.lineTo(CW, CH);
+  ctx.lineTo(0, CH);
+  ctx.closePath();
+  ctx.fill();
+
+  // bright surface line
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = `hsl(${stage[1]+15}, 100%, 70%)`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i <= waves; i++) {
+    const wx = i * ww;
+    const wy = lavaY + Math.sin(wt + i * 1.3) * 4;
+    i === 0 ? ctx.moveTo(wx, wy) : ctx.lineTo(wx, wy);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 22px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 8;
+  ctx.fillText(Math.floor(score), CW / 2, 38);
+  ctx.restore();
+
+  // Multiplier
+  if (mult > 1) {
+    ctx.save();
+    ctx.fillStyle = `hsl(${170 + mult * 10}, 100%, 65%)`;
+    ctx.font = 'bold 14px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`×${mult}`, CW / 2, 56);
+    ctx.restore();
+  }
+
+  // Fuel pips
+  const pipR = 7, pipGap = 20, pipY = 22;
+  const fuelsX = CW - 30;
+  for (let i = 0; i < FUEL_MAX; i++) {
+    const px = fuelsX - i * pipGap;
+    ctx.save();
+    if (i < fuel) {
+      ctx.fillStyle = '#00ddff';
+      ctx.shadowColor = '#00aaff';
+      ctx.shadowBlur = 6;
+    } else {
+      ctx.fillStyle = '#223344';
+    }
+    ctx.beginPath();
+    ctx.arc(px, pipY, pipR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Streak
+  if (streak > 0) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,200,120,0.9)';
+    ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`🔥 ${streak} streak`, 12, CH - lavaRise - 16);
+    ctx.restore();
+  }
+
+  // Time HUD (subtle)
+  ctx.save();
+  ctx.fillStyle = 'rgba(200,180,160,0.35)';
+  ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${Math.floor(tSec)}s`, 12, 24);
+  ctx.restore();
+}
+
+function drawStart() {
+  // Title
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // glow behind title
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = '#ff8844';
+  ctx.font = 'bold 42px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('FLAME FLUX', CW / 2, CH * 0.28);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ffcc88';
+  ctx.font = '16px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Heatline Flip', CW / 2, CH * 0.28 + 30);
+
+  // challenge banner
+  if (challengeScore > 0) {
+    ctx.fillStyle = 'rgba(255,140,60,0.85)';
+    ctx.beginPath();
+    roundRect(ctx, CW/2 - 120, CH*0.40 - 22, 240, 38, 10);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(`🎯 Beat ${challengeScore.toLocaleString()}!`, CW/2, CH*0.40 + 5);
+  }
+
+  // tap to start
+  const pulse = 0.7 + 0.3 * Math.sin(Date.now() * 0.004);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '20px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Tap to Start', CW / 2, CH * 0.55);
+  ctx.globalAlpha = 1;
+
+  // best score
+  if (best > 0) {
+    ctx.fillStyle = 'rgba(255,200,100,0.75)';
+    ctx.font = '14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(`Best: ${best.toLocaleString()}`, CW / 2, CH * 0.62);
+  }
+
+  // controls hint
+  ctx.fillStyle = 'rgba(200,180,160,0.5)';
+  ctx.font = '13px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Tap / Space / Enter to flip', CW / 2, CH * 0.72);
+
+  ctx.restore();
+
+  // simple decorative lava at bottom for start screen
+  ctx.save();
+  const lGrad = ctx.createLinearGradient(0, CH * 0.85, 0, CH);
+  lGrad.addColorStop(0, 'rgba(255,80,0,0)');
+  lGrad.addColorStop(1, '#ff4400');
+  ctx.fillStyle = lGrad;
+  ctx.fillRect(0, CH * 0.85, CW, CH * 0.15);
+  ctx.restore();
+}
+
+function drawGameOver() {
+  // dark overlay
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(0, 0, CW, CH);
+
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = '#ff4444';
+  ctx.shadowColor = '#ff0000';
+  ctx.shadowBlur = 20;
+  ctx.font = 'bold 36px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('GAME OVER', CW / 2, CH * 0.28);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 28px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(score.toLocaleString(), CW / 2, CH * 0.38);
+
+  ctx.fillStyle = '#ffcc66';
+  ctx.font = '15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`Best: ${best.toLocaleString()}`, CW / 2, CH * 0.44);
+
+  if (score >= best && best > 0) {
+    ctx.fillStyle = '#44ffcc';
+    ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('🏆 New Best!', CW / 2, CH * 0.50);
+  }
+
+  // Share button area
+  ctx.fillStyle = 'rgba(255,140,60,0.9)';
+  roundRect(ctx, CW/2 - 100, CH*0.57 - 20, 90, 38, 10);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 14px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Share', CW/2 - 55, CH*0.57 + 5);
+
+  ctx.fillStyle = 'rgba(60,160,255,0.9)';
+  roundRect(ctx, CW/2 + 10, CH*0.57 - 20, 90, 38, 10);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Challenge', CW/2 + 55, CH*0.57 + 5);
+
+  // tap to retry
+  const pulse = 0.7 + 0.3 * Math.sin(Date.now() * 0.004);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '18px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Tap to Retry', CW / 2, CH * 0.70);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+// ─── Share / Challenge ───────────────────────────────────────────────────────
+function shareScore() {
+  const text = `I scored ${score.toLocaleString()} in Flame Flux! Can you beat me? 🔥`;
+  const url = `${location.origin}${location.pathname}?challengeScore=${score}`;
+  if (navigator.share) {
+    navigator.share({ title: 'Flame Flux', text, url }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(`${text}\n${url}`).then(() => {
+      showCopyToast('Score copied to clipboard!');
+    }).catch(() => {
+      prompt('Copy this link:', `${text}\n${url}`);
+    });
+  }
+}
+
+function challengeLink() {
+  const url = `${location.origin}${location.pathname}?challengeScore=${score}`;
+  if (navigator.share) {
+    navigator.share({ title: 'Flame Flux Challenge', text: `Beat my score of ${score.toLocaleString()}!`, url }).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(url).then(() => {
+      showCopyToast('Challenge link copied!');
+    }).catch(() => {
+      prompt('Copy challenge link:', url);
+    });
+  }
+}
+
+let toastTimer = null;
+function showCopyToast(msg) {
+  let toast = document.getElementById('ff-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'ff-toast';
+    toast.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:#ff8844;color:#fff;padding:10px 22px;border-radius:20px;font-size:14px;z-index:999;pointer-events:none;transition:opacity .3s';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.style.opacity = '1';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.style.opacity = '0'; }, 2000);
+}
+
+// Click on game over buttons
+canvas.addEventListener('pointerdown', e => {
+  if (state !== 'gameover') return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = CW / rect.width;
+  const scaleY = CH / rect.height;
+  const cx = (e.clientX - rect.left) * scaleX;
+  const cy = (e.clientY - rect.top) * scaleY;
+  // Share button: CW/2 - 100 .. CW/2 - 10, CH*0.57-20..CH*0.57+18
+  if (cx >= CW/2-100 && cx <= CW/2-10 && cy >= CH*0.57-20 && cy <= CH*0.57+18) {
+    e.stopImmediatePropagation();
+    shareScore();
+    return;
+  }
+  // Challenge button: CW/2+10 .. CW/2+100, same y
+  if (cx >= CW/2+10 && cx <= CW/2+100 && cy >= CH*0.57-20 && cy <= CH*0.57+18) {
+    e.stopImmediatePropagation();
+    challengeLink();
+    return;
+  }
+});
+
+// ─── Helper: roundRect ────────────────────────────────────────────────────────
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ─── Loop ─────────────────────────────────────────────────────────────────────
+function loop(ts) {
+  const rawDt = lastTimestamp ? Math.min((ts - lastTimestamp) / 1000, 0.1) : 0.016;
+  lastTimestamp = ts;
+  resizeCanvas();
+  update(rawDt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+resizeCanvas();
+requestAnimationFrame(loop);
+
+})();
+</script>
+
+</body>
+</html>
